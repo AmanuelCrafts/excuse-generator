@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveAiProvider } from '../src/lib/aiGenerator.ts';
+import { generateAiExcuse, resolveAiProvider } from '../src/lib/aiGenerator.ts';
 import { parseGenerateRequest } from '../src/lib/validation.ts';
 
 test('parseGenerateRequest accepts versatile fields and clamps count & customContext', () => {
@@ -67,7 +67,7 @@ test('AI provider uses server environment configuration, not visitor-supplied ke
     const resolved = resolveAiProvider();
     assert.equal(resolved?.provider, 'gemini');
     assert.equal(resolved?.apiKey, 'server-key');
-    assert.equal(resolved?.model, 'gemini-2.5-flash');
+    assert.equal(resolved?.model, 'gemini-3.5-flash-lite');
 
     delete process.env.GEMINI_API_KEY;
     process.env.CUSTOM_AI_BASE_URL = 'javascript:alert(1)';
@@ -75,6 +75,61 @@ test('AI provider uses server environment configuration, not visitor-supplied ke
     assert.equal(customResolved?.provider, 'custom');
     assert.equal(customResolved?.baseUrl, 'http://localhost:11434/v1');
   } finally {
+    for (const key of envKeys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('Gemini generation uses the active replacement model without retired sampling parameters', async () => {
+  const envKeys = [
+    'GEMINI_API_KEY',
+    'GEMINI_MODEL',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'CUSTOM_AI_BASE_URL',
+    'CUSTOM_AI_API_KEY',
+    'CUSTOM_AI_MODEL',
+  ] as const;
+  const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  let requestPath = '';
+  let requestBody: { generationConfig?: Record<string, unknown> } | undefined;
+
+  try {
+    for (const key of envKeys) delete process.env[key];
+    process.env.GEMINI_API_KEY = 'server-key';
+    globalThis.fetch = async (input, init) => {
+      requestPath = new URL(input.toString()).pathname;
+      requestBody = JSON.parse(String(init?.body)) as typeof requestBody;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ options: [{ text: 'Generated excuse.' }] }) }],
+              },
+            },
+          ],
+        }),
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const result = await generateAiExcuse({
+      scenario: 'work',
+      tone: 'plausible',
+      urgency: 'running_late',
+      format: 'text',
+    });
+
+    assert.match(requestPath, /\/models\/gemini-3\.5-flash-lite:generateContent$/);
+    assert.deepEqual(requestBody?.generationConfig, { responseMimeType: 'application/json' });
+    assert.equal(result.response?.primary.text, 'Generated excuse.');
+  } finally {
+    globalThis.fetch = originalFetch;
     for (const key of envKeys) {
       const value = previous[key];
       if (value === undefined) delete process.env[key];
